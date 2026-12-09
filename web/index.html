@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WAL 写入校验台</title>
+<style>
+  :root { --bg:#0f1420; --card:#181f2e; --line:#263044; --fg:#e6ebf5;
+          --muted:#8a96ab; --ok:#34c98e; --bad:#f05d6e; --accent:#5b8cff; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 -apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+         background:var(--bg); color:var(--fg); }
+  header { padding:20px 28px; border-bottom:1px solid var(--line); display:flex;
+           align-items:baseline; gap:16px; }
+  h1 { font-size:18px; margin:0; }
+  .cap { color:var(--muted); font-size:13px; }
+  main { padding:24px 28px; max-width:1080px; margin:0 auto; }
+  .cards { display:flex; gap:14px; flex-wrap:wrap; margin-bottom:22px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px;
+          padding:14px 20px; min-width:140px; }
+  .card .n { font-size:26px; font-weight:650; }
+  .card .l { color:var(--muted); font-size:12px; margin-top:2px; }
+  .n.ok { color:var(--ok); } .n.bad { color:var(--bad); }
+  form { background:var(--card); border:1px solid var(--line); border-radius:10px;
+         padding:16px 20px; margin-bottom:22px; display:flex; gap:12px; flex-wrap:wrap; align-items:end; }
+  label { display:flex; flex-direction:column; gap:6px; font-size:12px; color:var(--muted); }
+  input { background:#0d1322; border:1px solid var(--line); color:var(--fg);
+          border-radius:8px; padding:8px 10px; width:120px; font-size:14px; }
+  input.wide { width:340px; font-family:ui-monospace,Menlo,Consolas,monospace; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:8px;
+           padding:9px 18px; font-size:14px; cursor:pointer; }
+  button:hover { filter:brightness(1.1); }
+  table { width:100%; border-collapse:collapse; background:var(--card);
+          border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  th, td { padding:10px 14px; text-align:left; border-bottom:1px solid var(--line);
+           font-size:13px; font-variant-numeric:tabular-nums; }
+  th { color:var(--muted); font-weight:500; background:#141b29; }
+  tr:last-child td { border-bottom:0; }
+  .pill { padding:2px 10px; border-radius:999px; font-size:12px; }
+  .pill.ok { background:rgba(52,201,142,.15); color:var(--ok); }
+  .pill.bad { background:rgba(240,93,110,.15); color:var(--bad); }
+  .mono { font-family:ui-monospace,Menlo,Consolas,monospace; color:var(--muted); }
+  .msg { font-size:13px; color:var(--muted); }
+  .auto { display:flex; align-items:center; gap:6px; color:var(--muted); font-size:12px; margin-bottom:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>WAL 写入校验台</h1>
+  <span class="cap" id="capline">容量加载中…</span>
+</header>
+<main>
+  <div class="cards">
+    <div class="card"><div class="n ok" id="c-ok">–</div><div class="l">校验通过</div></div>
+    <div class="card"><div class="n bad" id="c-len">–</div><div class="l">超长拒绝</div></div>
+    <div class="card"><div class="n bad" id="c-seq">–</div><div class="l">序号不符</div></div>
+    <div class="card"><div class="n bad" id="c-crc">–</div><div class="l">校验和不符（截断）</div></div>
+    <div class="card"><div class="n bad" id="c-short">–</div><div class="l">半条帧</div></div>
+  </div>
+
+  <form id="f">
+    <label>序号 seq<input type="number" id="seq" value="0" min="0"></label>
+    <label>长度 len<input type="number" id="len" value="16" min="0"></label>
+    <label>载荷 base64<input class="wide" type="text" id="body" placeholder="留空自动按序号生成"></label>
+    <button type="submit">提交一条</button>
+    <span class="msg" id="msg"></span>
+  </form>
+
+  <div class="auto"><input type="checkbox" id="auto" checked> 每 2 秒自动刷新</div>
+  <table>
+    <thead><tr><th>#</th><th>seq</th><th>len</th><th>结果</th><th>原因</th><th>日志段对象</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+async function getJSON(u) { const r = await fetch(u); if (!r.ok) throw new Error(u); return r.json(); }
+
+function b64(bytes) {
+  const t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let o = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const v = (bytes[i] << 16) | ((bytes[i+1]||0) << 8) | (bytes[i+2]||0);
+    const pad = i + 3 > bytes.length ? 3 - (bytes.length - i) : 0;
+    o += t[(v>>18)&63] + t[(v>>12)&63] + (pad>1?"=":t[(v>>6)&63]) + (pad?"=":t[v&63]);
+  }
+  return o;
+}
+
+async function refresh() {
+  const [st, stat] = await Promise.all([getJSON("/status?limit=200"), getJSON("/stats")]);
+  $("capline").textContent = `字段容量 cap = ${st.cap} 字节（len==cap 与 len<cap 同等校验，len>cap 拒绝）`;
+  $("c-ok").textContent = stat.accepted;
+  $("c-len").textContent = stat.rejected_len;
+  $("c-seq").textContent = stat.rejected_seq;
+  $("c-crc").textContent = stat.rejected_crc;
+  $("c-short").textContent = stat.truncated;
+  $("rows").innerHTML = st.rows.map(r => {
+    const ok = r.result === 0;
+    return `<tr><td class="mono">${r.id}</td><td>${r.seq}</td><td>${r.len}</td>` +
+      `<td><span class="pill ${ok?"ok":"bad"}">${ok?"通过":"拒绝"}</span></td>` +
+      `<td>${r.reason}</td><td class="mono">${r.segment||"—"}</td></tr>`;
+  }).join("");
+}
+
+$("f").addEventListener("submit", async e => {
+  e.preventDefault();
+  const seq = Number($("seq").value), len = Number($("len").value);
+  let body = $("body").value.trim();
+  if (!body) {
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = (seq + i) & 0xff;
+    body = b64(bytes);
+  }
+  const r = await fetch("/records", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({seq, len, body_b64: body})
+  });
+  const j = await r.json();
+  $("msg").textContent = `服务端结果 result=${j.result}（${j.reason}）`;
+  refresh();
+});
+
+refresh().catch(e => $("capline").textContent = "接口未就绪：" + e);
+setInterval(() => { if ($("auto").checked) refresh().catch(()=>{}); }, 2000);
+</script>
+</body>
+</html>
