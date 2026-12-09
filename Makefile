@@ -32,6 +32,9 @@ run: all
 clean:
 	rm -rf build
 
+slab-accept:
+	bash acceptance/run_acceptance.sh
+
 -include $(wildcard build/*/*.d)
 
-.PHONY: all run clean
+.PHONY: all run clean slab-accept
