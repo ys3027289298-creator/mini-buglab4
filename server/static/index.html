@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>falshare 计数器监控</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg:#f6f7f9; --panel:#fff; --fg:#1b1f24; --muted:#5b6673;
+  --line:#e3e6ea; --accent:#2f6fed; --ok:#1a7f37; --warn:#b26b00; --bad:#c62828;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#121417; --panel:#1a1d22; --fg:#e7ebf0; --muted:#8b96a3;
+          --line:#2a2f36; --accent:#6fa0ff; --ok:#4ad07a; --warn:#e0a33a; --bad:#ff6b6b; }
+}
+* { box-sizing: border-box; }
+body { margin:0; font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;
+       background:var(--bg); color:var(--fg); }
+header { padding:20px 28px; border-bottom:1px solid var(--line); background:var(--panel);
+         display:flex; align-items:baseline; gap:16px; flex-wrap:wrap; }
+h1 { font-size:18px; margin:0; font-weight:650; }
+.sub { color:var(--muted); font-size:12px; }
+main { max-width:1100px; margin:0 auto; padding:24px 28px 64px; }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:14px; }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px 18px; }
+.card .label { color:var(--muted); font-size:12px; letter-spacing:.02em; }
+.card .num { font-size:26px; font-weight:650; margin-top:6px; font-variant-numeric:tabular-nums; }
+.card .note { color:var(--muted); font-size:12px; margin-top:4px; }
+.row { background:var(--panel); border:1px solid var(--line); border-radius:12px;
+       margin-top:18px; overflow:hidden; }
+.row h2 { font-size:14px; margin:0; padding:14px 18px; border-bottom:1px solid var(--line); }
+table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+th, td { padding:10px 18px; text-align:right; border-bottom:1px solid var(--line); }
+th:first-child, td:first-child { text-align:left; }
+th { color:var(--muted); font-weight:550; font-size:12px; }
+tr:last-child td { border-bottom:0; }
+.bar { height:8px; background:var(--line); border-radius:99px; overflow:hidden; }
+.bar > span { display:block; height:100%; background:var(--accent); }
+.pill { display:inline-block; padding:1px 8px; border-radius:99px; font-size:12px; }
+.pill.ok { background:color-mix(in srgb,var(--ok) 14%,transparent); color:var(--ok); }
+.pill.bad { background:color-mix(in srgb,var(--bad) 14%,transparent); color:var(--bad); }
+.controls { display:flex; gap:8px; align-items:center; flex-wrap:wrap;
+            padding:14px 18px; border-bottom:1px solid var(--line); }
+button { font:inherit; padding:7px 14px; border-radius:8px; border:1px solid var(--line);
+         background:var(--panel); color:var(--fg); cursor:pointer; }
+button:hover { border-color:var(--accent); }
+input { font:inherit; width:120px; padding:7px 10px; border-radius:8px;
+        border:1px solid var(--line); background:var(--panel); color:var(--fg); }
+.err { color:var(--bad); padding:8px 18px; }
+footer { color:var(--muted); font-size:12px; margin-top:24px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>falshare 每线程计数器</h1>
+  <span class="sub" id="meta">连接中…</span>
+</header>
+<main>
+  <div class="cards">
+    <div class="card"><div class="label">累计总数</div>
+      <div class="num" id="total">—</div>
+      <div class="note" id="totalNote">各线程计数之和</div></div>
+    <div class="card"><div class="label">已并入计数器的次数</div>
+      <div class="num" id="processed">—</div>
+      <div class="note" id="procNote">按线程回传之和</div></div>
+    <div class="card"><div class="label">在途（已投递未并入）</div>
+      <div class="num" id="pending">—</div>
+      <div class="note" id="pendNote">请求返回后才逐渐消化</div></div>
+    <div class="card"><div class="label">缓存行宽度</div>
+      <div class="num" id="cline">—</div>
+      <div class="note">每个计数器独占一条</div></div>
+  </div>
+
+  <div class="row">
+    <h2>每个线程加的次</h2>
+    <div class="controls">
+      <label class="sub" for="n">每次给每个线程加</label>
+      <input id="n" type="number" min="1" max="200000000" value="1000000">
+      <button id="go">投递累加</button>
+      <button id="burst">突发 ×10</button>
+      <span class="sub" id="msg"></span>
+    </div>
+    <table>
+      <thead><tr><th>线程</th><th>计数</th><th>占比</th><th></th></tr></thead>
+      <tbody id="threads"></tbody>
+    </table>
+  </div>
+
+  <div class="row">
+    <h2>最近快照（数据库计数表）</h2>
+    <table>
+      <thead><tr><th>时刻</th><th>总数</th><th>线程数</th><th>各线程值</th></tr></thead>
+      <tbody id="log"></tbody>
+    </table>
+  </div>
+
+  <footer>每秒自动刷新。计数由 <code>cnt_inc</code> 完成，线程各自持有独立缓存行；接口只负责投递与展示。</footer>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const fmt = (x) => Number(x).toLocaleString("zh-CN");
+let nthreads = 0;
+
+async function jget(url) {
+  const r = await fetch(url, { cache: "no-store" });
+  if (!r.ok) throw new Error(url + " " + r.status);
+  return r.json();
+}
+
+function renderThreads(rows, total) {
+  const max = Math.max(1, ...rows.map(r => r.value));
+  $("threads").innerHTML = rows.map(r => {
+    const pct = (100 * r.value / max).toFixed(1);
+    const share = total ? (100 * r.value / total).toFixed(1) : "0.0";
+    return `<tr><td>线程 ${r.id}</td><td>${fmt(r.value)}</td>
+      <td>${share}%</td>
+      <td><div class="bar"><span style="width:${pct}%"></span></div></td></tr>`;
+  }).join("");
+}
+
+function renderLog(rows) {
+  if (!rows.length) { $("log").innerHTML = `<tr><td colspan="4" class="sub">暂无快照</td></tr>`; return; }
+  $("log").innerHTML = rows.map(r => {
+    const t = new Date(r.ts_ms).toLocaleTimeString("zh-CN");
+    let per;
+    try { per = JSON.parse(r.per_thread).map(([id, v]) => `${id}:${fmt(v)}`).join("  "); }
+    catch { per = r.per_thread; }
+    return `<tr><td>${t}</td><td>${fmt(r.total)}</td><td>${r.nthreads}</td>
+      <td class="sub">${per}</td></tr>`;
+  }).join("");
+}
+
+async function refresh() {
+  try {
+    const c = await jget("/api/counters");
+    nthreads = c.nthreads;
+    $("meta").textContent = `${c.nthreads} 个工作线程 · 缓存行 ${c.cacheline} 字节 · 自动刷新`;
+    $("total").textContent = fmt(c.total);
+    $("processed").textContent = fmt(c.processed);
+    const inflight = c.pending_total < 0 ? 0 : c.pending_total;
+    $("pending").textContent = fmt(inflight);
+    $("pendNote").innerHTML = `已投递 ${fmt(c.submitted)} 次，` +
+      `<span class="pill ${inflight === 0 ? "ok" : "bad"}">` +
+      `${inflight === 0 ? "已全部并入" : "尚在消化"}</span>`;
+    $("cline").textContent = c.cacheline;
+    renderThreads(c.threads, c.total);
+    try { renderLog((await jget("/api/counter_log?limit=12")).rows); } catch {}
+  } catch (e) {
+    $("meta").textContent = "接口不可达：" + e.message;
+  }
+}
+
+async function incr(n) {
+  $("msg").textContent = "投递中…";
+  try {
+    const r = await fetch("/api/incr", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ n }),
+    });
+    const j = await r.json();
+    $("msg").textContent = j.ok
+      ? `已投递 ${fmt(j.dispatched)} 次（每线程 ${fmt(j.per_thread)}）`
+      : "失败：" + j.error;
+  } catch (e) {
+    $("msg").textContent = "失败：" + e.message;
+  }
+  refresh();
+}
+
+$("go").onclick = () => incr(Math.max(1, Number($("n").value || 1)));
+$("burst").onclick = () => incr(Math.max(1, Number($("n").value || 1)) * 10);
+
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

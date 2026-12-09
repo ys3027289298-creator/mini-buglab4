@@ -1,3 +1,8 @@
 build/
 *.o
 *.d
+artifacts/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
