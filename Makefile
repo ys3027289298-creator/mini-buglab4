@@ -14,6 +14,7 @@ LDFLAGS := $(SAN)
 SRCS := $(wildcard src/*.c)
 OBJS := $(SRCS:src/%.c=build/$(MODE)/%.o)
 TESTS := $(patsubst tests/test_%.c,build/$(MODE)/test_%,$(wildcard tests/test_*.c))
+BENCH := build/bench/rcu_bench
 
 all: $(TESTS)
 
@@ -26,6 +27,16 @@ build/$(MODE)/%.o: src/%.c | build/$(MODE)
 build/$(MODE)/test_%: tests/test_%.c $(OBJS) | build/$(MODE)
 	$(CC) $(CFLAGS) $< $(OBJS) $(LDFLAGS) -lpthread -o $@
 
+# 性能基准不挂 sanitizer，避免插桩影响纳秒级读数
+build/bench:
+	mkdir -p build/bench
+
+$(BENCH): bench/rcu_bench.c src/rcu.c include/rcu.h | build/bench
+	$(CC) -O2 $(BASE) $< src/rcu.c -lpthread -o $@
+
+bench: $(BENCH)
+	./$(BENCH)
+
 run: all
 	@for t in $(TESTS); do echo "== $$t"; ./$$t; echo "exit=$$?"; done
 
@@ -34,4 +45,4 @@ clean:
 
 -include $(wildcard build/*/*.d)
 
-.PHONY: all run clean
+.PHONY: all run bench clean
