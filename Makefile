@@ -29,9 +29,19 @@ build/$(MODE)/test_%: tests/test_%.c $(OBJS) | build/$(MODE)
 run: all
 	@for t in $(TESTS); do echo "== $$t"; ./$$t; echo "exit=$$?"; done
 
+# logrot 验收标准 5：单次滚动 <= 80ns。必须 -O2 无插桩构建，
+# 基准程序自带 80ns 闸门，超标时退出码非零。
+BENCH_LOGROT := build/bench_logrot
+bench-logrot: $(BENCH_LOGROT)
+	./$(BENCH_LOGROT)
+
+$(BENCH_LOGROT): tests/bench_logrot.c src/logrot.c include/logrot.h | build/$(MODE)
+	$(CC) -O2 -DNDEBUG -D_POSIX_C_SOURCE=200809L -std=c11 -Wall -Wextra -Iinclude \
+		tests/bench_logrot.c src/logrot.c -o $@
+
 clean:
 	rm -rf build
 
 -include $(wildcard build/*/*.d)
 
-.PHONY: all run clean
+.PHONY: all run clean bench-logrot
