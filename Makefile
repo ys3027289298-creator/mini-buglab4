@@ -32,6 +32,11 @@ run: all
 clean:
 	rm -rf build
 
+# bloomring 五项硬指标验收（FPR/内存/插入/查询/两遍偏差），见 acceptance/
+.PHONY: bloom-accept
+bloom-accept:
+	bash acceptance/run_acceptance.sh
+
 -include $(wildcard build/*/*.d)
 
-.PHONY: all run clean
+.PHONY: all run clean bloom-accept
