@@ -8,5 +8,6 @@ int main(void) {
     printf("timerwheel: small n slot=%d\n", s);
     s = tw_add(&t, 13);
     printf("timerwheel: n=13 slot=%d (wheel is 8)\n", s);
+    tw_destroy(&t);
     return 0;
 }
