@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>线程池接单监控 · tpool</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f7;
+    --surface-1: #fcfcfb;
+    --ink-primary: #0b0b0b;
+    --ink-secondary: #52514e;
+    --ink-muted: #898781;
+    --hairline: #e1e0d9;
+    --border-ring: rgba(11, 11, 11, 0.10);
+    --series-1: #2a78d6;
+    --series-1-soft: #cde2fb;
+    --status-good: #0ca30c;
+    --status-warning: #fab219;
+    --status-critical: #d03b3b;
+    --good-text: #006300;
+    --shadow: 0 1px 2px rgba(11,11,11,.05), 0 4px 16px rgba(11,11,11,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --page: #0d0d0d;
+      --surface-1: #1a1a19;
+      --ink-primary: #f0efec;
+      --ink-secondary: #c3c2b7;
+      --ink-muted: #898781;
+      --hairline: #2c2c2a;
+      --border-ring: rgba(255,255,255,0.10);
+      --series-1: #3987e5;
+      --series-1-soft: #1c5cab;
+      --status-good: #0ca30c;
+      --status-warning: #fab219;
+      --status-critical: #e66767;
+      --good-text: #0ca30c;
+      --shadow: 0 1px 2px rgba(0,0,0,.4), 0 4px 16px rgba(0,0,0,.35);
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page: #0d0d0d;
+    --surface-1: #1a1a19;
+    --ink-primary: #f0efec;
+    --ink-secondary: #c3c2b7;
+    --ink-muted: #898781;
+    --hairline: #2c2c2a;
+    --border-ring: rgba(255,255,255,0.10);
+    --series-1: #3987e5;
+    --series-1-soft: #1c5cab;
+    --status-good: #0ca30c;
+    --status-warning: #fab219;
+    --status-critical: #e66767;
+    --good-text: #0ca30c;
+    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 4px 16px rgba(0,0,0,.35);
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--ink-primary);
+    font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC",
+                 "Microsoft YaHei", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 20px 56px; }
+
+  header.page { display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 22px; }
+  header.page .titles { flex: 1 1 320px; }
+  h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: .2px; }
+  .subtitle { color: var(--ink-secondary); margin: 0; font-size: 13px; }
+  .subtitle code, .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; }
+
+  .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .conn { display: inline-flex; align-items: center; gap: 7px; color: var(--ink-secondary);
+          border: 1px solid var(--border-ring); background: var(--surface-1);
+          border-radius: 999px; padding: 6px 12px; font-size: 12.5px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-muted); flex: none; }
+  .conn.ok .dot { background: var(--status-good); }
+  .conn.bad .dot { background: var(--status-critical); }
+  button.theme {
+    border: 1px solid var(--border-ring); background: var(--surface-1); color: var(--ink-secondary);
+    border-radius: 999px; padding: 6px 12px; font-size: 12.5px; cursor: pointer;
+  }
+  button.theme:hover { color: var(--ink-primary); border-color: var(--ink-muted); }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 16px; }
+  .card {
+    background: var(--surface-1); border: 1px solid var(--border-ring);
+    border-radius: 14px; padding: 18px 18px 16px; box-shadow: var(--shadow);
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .pool-name { font-size: 15px; font-weight: 650; }
+  .pool-w { color: var(--ink-muted); font-size: 12px; margin-left: 8px; font-weight: 500; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
+          padding: 3px 10px; border-radius: 999px; border: 1px solid var(--hairline);
+          color: var(--ink-secondary); white-space: nowrap; }
+  .pill .dot { width: 7px; height: 7px; }
+  .pill.running .dot { background: var(--status-good); }
+  .pill.queuing { border-color: color-mix(in srgb, var(--status-warning) 55%, var(--hairline)); }
+  .pill.queuing .dot { background: var(--status-warning); }
+  .pill.idle .dot { background: var(--ink-muted); }
+
+  .hero { display: flex; align-items: baseline; gap: 10px; }
+  .hero .num { font-size: 40px; font-weight: 700; line-height: 1; letter-spacing: -1px;
+               font-variant-numeric: tabular-nums; }
+  .hero .label { color: var(--ink-secondary); font-size: 13px; }
+
+  .cap-block { display: flex; flex-direction: column; gap: 6px; }
+  .cap-meta { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--ink-secondary); }
+  .cap-meta b { color: var(--ink-primary); font-variant-numeric: tabular-nums; }
+  .bar { height: 10px; border-radius: 4px; background: var(--hairline); overflow: hidden; }
+  .bar > i { display: block; height: 100%; border-radius: 4px; background: var(--series-1);
+             width: 0; transition: width .35s ease, background .2s ease; }
+  .bar.full > i { background: var(--status-warning); }
+
+  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .tile { background: var(--page); border: 1px solid var(--hairline); border-radius: 10px;
+          padding: 8px 6px; text-align: center; }
+  .tile .v { display: block; font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .tile .k { display: block; font-size: 11.5px; color: var(--ink-muted); margin-top: 2px; }
+  .tile.q .v { color: var(--status-warning); }
+
+  .identity { font-size: 12px; color: var(--ink-secondary); border-top: 1px dashed var(--hairline);
+              padding-top: 10px; font-variant-numeric: tabular-nums; display: flex;
+              flex-direction: column; gap: 3px; }
+  .identity .eq { display: flex; justify-content: space-between; gap: 8px; }
+  .identity .ok-mark { color: var(--good-text); font-weight: 650; }
+  .identity .bad-mark { color: var(--status-critical); font-weight: 650; }
+
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn { appearance: none; border: 1px solid var(--border-ring); background: var(--surface-1);
+         color: var(--ink-primary); border-radius: 9px; padding: 8px 12px; font-size: 13px;
+         cursor: pointer; transition: background .15s, border-color .15s, transform .05s; }
+  .btn:hover { border-color: var(--series-1); color: var(--series-1); }
+  .btn:active { transform: translateY(1px); }
+  .btn.primary { background: var(--series-1); border-color: var(--series-1); color: #fff; }
+  .btn.primary:hover { filter: brightness(1.06); color: #fff; }
+  .btn:disabled { opacity: .55; cursor: default; }
+  .btn:disabled:hover { border-color: var(--border-ring); color: var(--ink-primary); }
+  .btn.primary:disabled:hover { color: #fff; }
+
+  section.records { margin-top: 28px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  .table-card { background: var(--surface-1); border: 1px solid var(--border-ring);
+               border-radius: 14px; box-shadow: var(--shadow); overflow: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 640px; }
+  th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--hairline);
+           white-space: nowrap; }
+  th { color: var(--ink-muted); font-weight: 600; font-size: 12px; background: var(--page); }
+  tr:last-child td { border-bottom: none; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px;
+           border-radius: 999px; font-size: 12px; border: 1px solid var(--hairline); }
+  .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ink-muted); }
+  .badge.accepted { color: var(--series-1); border-color: color-mix(in srgb, var(--series-1) 40%, var(--hairline)); }
+  .badge.accepted::before { background: var(--series-1); }
+  .badge.queued { color: var(--ink-primary); }
+  .badge.queued::before { background: var(--status-warning); }
+  .badge.completed { color: var(--good-text); }
+  .badge.completed::before { background: var(--status-good); }
+  .empty { padding: 26px; text-align: center; color: var(--ink-muted); }
+  .error-bar { display: none; margin: 0 0 16px; padding: 10px 14px; border-radius: 10px;
+               background: color-mix(in srgb, var(--status-critical) 12%, var(--surface-1));
+               border: 1px solid color-mix(in srgb, var(--status-critical) 45%, var(--hairline));
+               color: var(--ink-primary); font-size: 13px; }
+  .error-bar.show { display: block; }
+  footer { margin-top: 26px; color: var(--ink-muted); font-size: 12px; }
+  footer a { color: var(--series-1); text-decoration: none; }
+  footer a:hover { text-decoration: underline; }
+  @media (max-width: 560px) {
+    .hero .num { font-size: 34px; }
+    .tiles { grid-template-columns: repeat(2, 1fr); }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="page">
+    <div class="titles">
+      <h1>线程池接单监控</h1>
+      <p class="subtitle">任务分发路径 · 计数落库 <code>thread_pool</code> 线程表与 <code>accept_record</code> 接单记录 · 数据来自 <code>GET /api/pools</code>，每秒刷新</p>
+    </div>
+    <div class="toolbar">
+      <span class="conn" id="conn"><span class="dot"></span><span id="conn-text">连接中…</span></span>
+      <button class="theme" id="theme-btn" type="button" aria-label="切换明暗主题">主题</button>
+    </div>
+  </header>
+
+  <div class="error-bar" id="error-bar" role="alert"></div>
+
+  <main>
+    <section class="cards" id="cards" aria-label="各线程池接单状态"></section>
+
+    <section class="records" aria-label="最近接单记录">
+      <h2>最近接单记录</h2>
+      <div class="table-card">
+        <table>
+          <thead>
+            <tr>
+              <th>时间 (UTC)</th>
+              <th>线程池</th>
+              <th class="num">订单序号</th>
+              <th>结果</th>
+              <th class="num">完成后在跑</th>
+              <th class="num">完成后排队</th>
+            </tr>
+          </thead>
+          <tbody id="records-body">
+            <tr><td colspan="6" class="empty">暂无记录，点击卡片上的接单按钮产生数据</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    口径：<code>总提交 S = 累计接单 A + 当前排队 Q</code>，<code>累计接单 A = 在跑 B + 完成 C</code>，且 <code>B ≤ 线程数 W</code>。
+    接口：<a href="/api/pools" target="_blank" rel="noopener">/api/pools</a> ·
+    <a href="/api/records?limit=50" target="_blank" rel="noopener">/api/records</a>
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var cardsEl = document.getElementById("cards");
+  var recordsBody = document.getElementById("records-body");
+  var connEl = document.getElementById("conn");
+  var connText = document.getElementById("conn-text");
+  var errorBar = document.getElementById("error-bar");
+  var cardRefs = {};
+  var inflight = {};
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function showError(msg) {
+    errorBar.textContent = msg;
+    errorBar.classList.add("show");
+  }
+  function clearError() { errorBar.classList.remove("show"); }
+
+  function setConn(ok, text) {
+    connEl.className = "conn " + (ok ? "ok" : "bad");
+    connText.textContent = text;
+  }
+
+  function fetchJSON(url, opts) {
+    return fetch(url, Object.assign({ cache: "no-store" }, opts)).then(function (r) {
+      if (!r.ok) return r.text().then(function (t) { throw new Error("HTTP " + r.status + " " + t.slice(0, 120)); });
+      return r.json();
+    });
+  }
+
+  /* 首次拿到池列表时构建卡片，之后只更新数值，避免刷新打断按钮。 */
+  function ensureCard(p) {
+    if (cardRefs[p.name]) return cardRefs[p.name];
+    var card = document.createElement("article");
+    card.className = "card";
+    card.setAttribute("data-pool", p.name);
+    card.innerHTML =
+      '<div class="card-head">' +
+        '<div><span class="pool-name"></span><span class="pool-w"></span></div>' +
+        '<span class="pill idle"><span class="dot"></span><span class="pill-text">空闲</span></span>' +
+      '</div>' +
+      '<div class="hero"><span class="num hero-num">0</span><span class="label">累计接单 A</span></div>' +
+      '<div class="cap-block">' +
+        '<div class="cap-meta"><span>槽位占用（在跑 / 线程数）</span><span><b class="cap-b">0</b> / <span class="cap-w">0</span></span></div>' +
+        '<div class="bar" role="progressbar" aria-valuemin="0" aria-valuenow="0"><i></i></div>' +
+      '</div>' +
+      '<div class="tiles">' +
+        '<div class="tile"><span class="v t-s">0</span><span class="k">总提交 S</span></div>' +
+        '<div class="tile"><span class="v t-b">0</span><span class="k">在跑 B</span></div>' +
+        '<div class="tile q"><span class="v t-q">0</span><span class="k">排队 Q</span></div>' +
+        '<div class="tile"><span class="v t-c">0</span><span class="k">完成 C</span></div>' +
+      '</div>' +
+      '<div class="identity mono"></div>' +
+      '<div class="actions">' +
+        '<button class="btn primary" type="button" data-act="submit" data-n="1">接 1 单</button>' +
+        '<button class="btn" type="button" data-act="submit" data-n="20">突发 20 单</button>' +
+        '<button class="btn" type="button" data-act="done" data-n="1">完成 1 单</button>' +
+      '</div>';
+    cardsEl.appendChild(card);
+
+    var refs = {
+      card: card,
+      name: card.querySelector(".pool-name"),
+      w: card.querySelector(".pool-w"),
+      pill: card.querySelector(".pill"),
+      pillText: card.querySelector(".pill-text"),
+      hero: card.querySelector(".hero-num"),
+      capB: card.querySelector(".cap-b"),
+      capW: card.querySelector(".cap-w"),
+      bar: card.querySelector(".bar"),
+      barFill: card.querySelector(".bar > i"),
+      progress: card.querySelector(".bar"),
+      s: card.querySelector(".t-s"),
+      b: card.querySelector(".t-b"),
+      q: card.querySelector(".t-q"),
+      c: card.querySelector(".t-c"),
+      identity: card.querySelector(".identity"),
+      buttons: card.querySelectorAll("button")
+    };
+    refs.name.textContent = p.name;
+    refs.w.textContent = "W=" + p.workers + " 线程";
+
+    card.querySelectorAll("button").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var key = p.name + ":" + btn.getAttribute("data-act") + ":" + btn.getAttribute("data-n");
+        if (inflight[key]) return;
+        inflight[key] = true;
+        btn.disabled = true;
+        clearError();
+        var act = btn.getAttribute("data-act");
+        var n = btn.getAttribute("data-n");
+        fetchJSON("/api/pools/" + encodeURIComponent(p.name) + "/" + act, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ n: Number(n) })
+        }).then(function () { return refresh(); })
+          .catch(function (e) { showError(p.name + " 操作失败：" + e.message); })
+          .then(function () {
+            inflight[key] = false;
+            btn.disabled = false;
+          });
+      });
+    });
+
+    cardRefs[p.name] = refs;
+    return refs;
+  }
+
+  function renderPools(pools) {
+    pools.forEach(function (p) {
+      var r = ensureCard(p);
+      r.hero.textContent = p.accepted_total;
+      r.capB.textContent = p.busy;
+      r.capW.textContent = p.workers;
+      r.s.textContent = p.total_submitted;
+      r.b.textContent = p.busy;
+      r.q.textContent = p.queued;
+      r.c.textContent = p.completed;
+
+      var ratio = p.workers > 0 ? Math.min(1, p.busy / p.workers) : 0;
+      r.barFill.style.width = (ratio * 100).toFixed(1) + "%";
+      r.progress.setAttribute("aria-valuenow", String(p.busy));
+      r.progress.setAttribute("aria-valuemax", String(p.workers));
+      r.bar.classList.toggle("full", p.busy >= p.workers && p.workers > 0);
+
+      var state, cls;
+      if (p.queued > 0) { state = "排队中 · Q=" + p.queued; cls = "queuing"; }
+      else if (p.busy > 0) { state = "运行中"; cls = "running"; }
+      else { state = "空闲"; cls = "idle"; }
+      r.pill.className = "pill " + cls;
+      r.pillText.textContent = state;
+
+      var identityOk = (p.queued + p.accepted_total === p.total_submitted) &&
+                       (p.accepted_total === p.busy + p.completed) &&
+                       (p.busy <= p.workers);
+      var mark = identityOk
+        ? '<span class="ok-mark">恒等式成立 ✓</span>'
+        : '<span class="bad-mark">恒等式异常 ✗</span>';
+      r.identity.innerHTML =
+        '<span class="eq"><span>Q + A = S</span><span>' +
+          p.queued + " + " + p.accepted_total + " = " + p.total_submitted + "</span></span>" +
+        '<span class="eq"><span>A = B + C</span><span>' +
+          p.accepted_total + " = " + p.busy + " + " + p.completed + "</span></span>" +
+        '<span class="eq"><span>容量 B ≤ W</span><span>' +
+          p.busy + " ≤ " + p.workers + "　" + mark + "</span></span>";
+    });
+  }
+
+  var OUTCOME_LABEL = { accepted: "立即接单", queued: "排队", completed: "完成" };
+  function renderRecords(rows) {
+    if (!rows || rows.length === 0) {
+      recordsBody.innerHTML = '<tr><td colspan="6" class="empty">暂无记录，点击卡片上的接单按钮产生数据</td></tr>';
+      return;
+    }
+    recordsBody.innerHTML = rows.map(function (r) {
+      var badge = OUTCOME_LABEL[r.outcome] || r.outcome;
+      return "<tr>" +
+        "<td class=\"mono\">" + esc(r.created_at) + "</td>" +
+        "<td class=\"mono\">" + esc(r.pool) + "</td>" +
+        "<td class=\"num mono\">" + r.seq + "</td>" +
+        "<td><span class=\"badge " + esc(r.outcome) + "\">" + esc(badge) + "</span></td>" +
+        "<td class=\"num\">" + r.busy_after + "</td>" +
+        "<td class=\"num\">" + r.queued_after + "</td>" +
+      "</tr>";
+    }).join("");
+  }
+
+  var refreshing = false;
+  function refresh() {
+    if (refreshing) return Promise.resolve();
+    refreshing = true;
+    return Promise.all([
+      fetchJSON("/api/pools"),
+      fetchJSON("/api/records?limit=30")
+    ]).then(function (rs) {
+      renderPools(rs[0]);
+      renderRecords(rs[1]);
+      setConn(true, "已连接 · " + new Date().toLocaleTimeString());
+      clearError();
+    }).catch(function (e) {
+      setConn(false, "接口不可用");
+      showError("读取接口失败：" + e.message + "（请确认 server 已启动）");
+    }).then(function () { refreshing = false; });
+  }
+
+  /* 主题切换：light / dark，记忆选择，默认跟随系统。 */
+  var themeBtn = document.getElementById("theme-btn");
+  function applyTheme(t) {
+    if (t === "dark") document.documentElement.setAttribute("data-theme", "dark");
+    else if (t === "light") document.documentElement.setAttribute("data-theme", "light");
+    else document.documentElement.removeAttribute("data-theme");
+    themeBtn.textContent = t === "dark" ? "浅色" : (t === "light" ? "深色" : "主题");
+  }
+  var savedTheme = null;
+  try { savedTheme = localStorage.getItem("tpool-theme"); } catch (e) {}
+  var urlTheme = new URLSearchParams(location.search).get("theme");
+  applyTheme(urlTheme === "dark" || urlTheme === "light" ? urlTheme : (savedTheme || "auto"));
+  themeBtn.addEventListener("click", function () {
+    var cur = document.documentElement.getAttribute("data-theme");
+    var next = cur === "dark" ? "light" : "dark";
+    applyTheme(next);
+    try { localStorage.setItem("tpool-theme", next); } catch (e) {}
+  });
+
+  refresh();
+  setInterval(refresh, 1000);
+})();
+</script>
+</body>
+</html>
