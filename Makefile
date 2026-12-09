@@ -29,9 +29,14 @@ build/$(MODE)/test_%: tests/test_%.c $(OBJS) | build/$(MODE)
 run: all
 	@for t in $(TESTS); do echo "== $$t"; ./$$t; echo "exit=$$?"; done
 
+# refcount2 八条验收（零/一次回收、拒绝零后再减、非负、回收后不访问、
+# <=20ns、十万次平衡、百万档扫描、并发只回收一次），见 acceptance/
+refcount-accept:
+	bash acceptance/run_acceptance.sh
+
 clean:
 	rm -rf build
 
 -include $(wildcard build/*/*.d)
 
-.PHONY: all run clean
+.PHONY: all run clean refcount-accept
